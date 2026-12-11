@@ -1,6 +1,6 @@
--- HollowMoonHub | Combat | v1.9.5
+-- HollowMoonHub | Combat | v1.9.7
 -- Camera-based player targeting.
-local VERSION = "1.9.5"
+local VERSION = "1.9.7"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
@@ -994,6 +994,12 @@ do
         local ignores={"Guns","Ammo","Armor","Bags","Belts","Medicine","Grenades","Tools","Car Parts","Helicopter Keys","Other Gear"}
         for _,label in ipairs(ignores) do E.ignored[label]=true end
         local category={ ["Assault Rifle"]="Guns",["Submachine Gun"]="Guns",Shotgun="Guns",Pistol="Guns",Ammo="Ammo",Armor="Armor",Bag="Bags",Belt="Belts",Medicine="Medicine",Grenade="Grenades",Tool="Tools",["Car Part"]="Car Parts",["Helicopter Key"]="Helicopter Keys" }
+        local function canSellCamera(id,item)
+            local camera=type(id)=="string" and id:match("^action_camera_%d+_")~=nil
+            camera=camera or item.fill=="camera"
+            if not camera then return true end
+            return item.full==true
+        end
         local function selectedMap(value,map)
             if type(value)~="table" then return nil end
             local result={}
@@ -1068,7 +1074,7 @@ do
                                     local id=cells[slot];local item=id and loot.ITEMS[id]
                                     if id~="cash_1" and type(item)=="table" then
                                         local kind=category[item.type] or (item.group=="gear" and "Other Gear" or nil)
-                                        if E.selected[item.rarity] and not (kind and E.ignored[kind]) then
+                                        if E.selected[item.rarity] and not (kind and E.ignored[kind]) and canSellCamera(id,item) then
                                             indexes[#indexes+1]=slot
                                             if #indexes>=maxBatch then break end
                                         end
@@ -1224,8 +1230,91 @@ do
     playerCleanup=function() crossConnection:Disconnect();statsConnection:Disconnect();crossGui:Destroy();weaponsCleanup() end
 end
 
+-- Re-initialize after Roblox teleports when the executor supports queuing.
+local autoExecuteCleanup
+do
+    local url="https://raw.githubusercontent.com/Lolnoah101/testing1/refs/heads/main/README.md"
+    local expectedMajor,expectedMinor,expectedPatch=1,9,7
+    local inherited=env.HollowMoonHub_AutoExecuteTeleport==true
+    env.HollowMoonHub_AutoExecuteTeleport=nil
+    local A={alive=true,enabled=inherited,checking=false,ready=false,queued=false,status="Disabled",generation=0}
+    local status
+    local function display(message)
+        A.status=message
+        if status then update(status,message) end
+    end
+    local function queueFunction()
+        if type(queue_on_teleport)=="function" then return queue_on_teleport end
+        if type(queueonteleport)=="function" then return queueonteleport end
+        if type(syn)=="table" and type(syn.queue_on_teleport)=="function" then return syn.queue_on_teleport end
+        return nil
+    end
+    local function validate(source)
+        if type(source)~="string" or source:sub(1,28)~="-- HollowMoonHub | Combat | " then return false,"Source is not HollowMoonHub" end
+        local a,b,c=source:match('local VERSION = "(%d+)%.(%d+)%.(%d+)"')
+        a,b,c=tonumber(a),tonumber(b),tonumber(c)
+        if not a or a<expectedMajor or (a==expectedMajor and b<expectedMinor) or (a==expectedMajor and b==expectedMinor and c<expectedPatch) then
+            return false,"GitHub source is older than v1.9.7"
+        end
+        local fn,err=loadstring(source)
+        if type(fn)~="function" then return false,"Source did not compile: "..tostring(err) end
+        return true
+    end
+    local function check()
+        if not A.alive or not A.enabled or A.checking then return end
+        A.generation=A.generation+1
+        local generation=A.generation
+        A.ready=false;A.checking=true
+        if not queueFunction() then A.checking=false;display("Executor teleport queue unavailable");return end
+        display("Checking GitHub source")
+        task.spawn(function()
+            local ok,source=pcall(function() return game:HttpGet(url) end)
+            if not A.alive or not A.enabled or generation~=A.generation then return end
+            A.checking=false
+            if not ok then display("GitHub source unavailable");return end
+            local good,reason=validate(source)
+            if not good then display(reason);return end
+            A.ready=true;display("Ready for teleport")
+        end)
+    end
+    local section=Window.SettingsTab:Section({Title="Auto Execute",Side="Left",Icon="play"})
+    status=section:Label({Text="Status",Value=inherited and "Checking" or "Disabled"})
+    section:Toggle({Title="Auto Execute after teleport",Flag="AutoExecuteAfterTeleport",Default=inherited,
+        Description="Reloads the current GitHub script after a game teleport.",Callback=function(v)
+            A.enabled=v==true;A.generation=A.generation+1;A.checking=false;A.ready=false;A.queued=false
+            if A.enabled then check() else display("Disabled") end
+        end})
+    section:Button({Title="Check source",Callback=function() if A.enabled then A.checking=false;check() else display("Enable Auto Execute first") end end})
+    local queuedSource=([=[
+local env = type(getgenv)=="function" and getgenv() or shared
+local ok,source=pcall(function() return game:HttpGet(%q) end)
+if not ok or type(source)~="string" or source:sub(1,28)~="-- HollowMoonHub | Combat | " then warn("[HollowMoonHub] Auto Execute source unavailable"); return end
+local a,b,c=source:match('local VERSION = "(%%d+)%%.(%%d+)%%.(%%d+)"')
+a,b,c=tonumber(a),tonumber(b),tonumber(c)
+if not a or a<1 or (a==1 and b<9) or (a==1 and b==9 and c<7) then warn("[HollowMoonHub] Auto Execute source is outdated"); return end
+local fn,err=loadstring(source)
+if type(fn)~="function" then warn("[HollowMoonHub] Auto Execute compile failed: "..tostring(err)); return end
+env.HollowMoonHub_AutoExecuteTeleport=true
+local ran,reason=pcall(fn)
+if not ran then env.HollowMoonHub_AutoExecuteTeleport=nil;warn("[HollowMoonHub] Auto Execute failed: "..tostring(reason)) end
+]=]):format(url)
+    local teleport=me.OnTeleport:Connect(function(state)
+        if state~=Enum.TeleportState.Started or not A.enabled or A.queued then return end
+        local queue=queueFunction()
+        if not A.ready or not queue then display("Not queued: check source and executor");return end
+        local ok,result=pcall(queue,queuedSource)
+        if ok and result~=false then A.queued=true;display("Queued for teleport") else display("Queue failed: "..tostring(result)) end
+    end)
+    local failed=game:GetService("TeleportService").TeleportInitFailed:Connect(function(player)
+        if player==me then A.queued=false;if A.enabled then display(A.ready and "Ready for teleport" or "Check source") end end
+    end)
+    autoExecuteCleanup=function() A.alive=false;A.enabled=false;A.generation=A.generation+1;teleport:Disconnect();failed:Disconnect() end
+    if inherited and not A.checking and not A.ready then check() end
+end
+
 local function cleanup()
     if not S.alive then return end
+    if autoExecuteCleanup then autoExecuteCleanup() end
     if playerCleanup then playerCleanup() end
     if visualCleanup then visualCleanup() end
     S.alive=false;uninstallSilent();connection:Disconnect();focusLost:Disconnect();focusGained:Disconnect();removing:Disconnect();RunService:UnbindFromRenderStep(renderName);gui:Destroy()
