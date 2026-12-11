@@ -1,6 +1,6 @@
--- HollowMoonHub | Combat | v1.9.3
+-- HollowMoonHub | Combat | v1.9.5
 -- Camera-based player targeting.
-local VERSION = "1.9.3"
+local VERSION = "1.9.5"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
@@ -64,7 +64,7 @@ S.silentPrediction=false
 S.silentLead=80
 silent:Toggle({Title="Silent target lock",Default=false,Flag="SilentTargetLock",Callback=function(v) S.silentLock=v==true end})
 S.silentIgnoreTeam=false
-silent:Toggle({Title="Ignore teammates",Default=false,Flag="SilentIgnoreTeam",Callback=function(v) S.silentIgnoreTeam=v==true end})
+silent:Toggle({Title="Ignore party",Default=false,Flag="SilentIgnoreTeam",Callback=function(v) S.silentIgnoreTeam=v==true end})
 silent:Slider({Title="Hit chance",Min=0,Max=100,Step=1,Default=100,Suffix="%",Flag="SilentHitChance",Callback=function(v) S.silentChance=clamp(v,S.silentChance,0,100) end})
 silent:Toggle({Title="Motion prediction",Default=false,Flag="SilentPrediction",Callback=function(v) S.silentPrediction=v==true end})
 silent:Slider({Title="Prediction lead",Min=0,Max=250,Step=5,Default=80,Suffix=" ms",Flag="SilentLead",Callback=function(v) S.silentLead=clamp(v,S.silentLead,0,250) end})
@@ -105,7 +105,17 @@ local function canTargetRole(ownRole,otherRole)
 end
 local function candidate(p,cam,isSilent)
     if p==me or p.Parent~=Players then return end
-    if isSilent and S.silentIgnoreTeam and me.Team and not me.Neutral and not p.Neutral and p.Team==me.Team then return end
+    if isSilent and S.silentIgnoreTeam then
+        local ownParty=me:GetAttribute("RRParty")
+        local otherParty=p:GetAttribute("RRParty")
+        local sameParty=type(ownParty)=="string" and ownParty~="" and type(otherParty)=="string" and otherParty==ownParty
+        if not sameParty and (type(ownParty)~="string" or ownParty=="" or type(otherParty)~="string" or otherParty=="") then
+            local scripts=me:FindFirstChild("PlayerScripts")
+            local peers=scripts and scripts:FindFirstChild("RRPartyPeers")
+            sameParty=peers and peers:FindFirstChild(tostring(p.UserId))~=nil or false
+        end
+        if sameParty then return end
+    end
     if not canTargetRole(me:GetAttribute("RRRole"),p:GetAttribute("RRRole")) then return end
     local ch=p.Character
     local hum=ch and ch:FindFirstChildOfClass("Humanoid")
@@ -976,6 +986,108 @@ do
             if guiConnection then guiConnection:Disconnect() end
             clearContainer();previous()
         end
+    end
+    do
+        local E={alive=true,enabled=false,selected={},ignored={},node=nil,pending=nil,blocked=false,status="Disabled",openAt=0}
+        local tiers={"Tier 1 - Gray","Tier 2 - Green","Tier 3 - Blue","Tier 4 - Purple","Tier 5 - Gold","Tier 6 - Red"}
+        local tierIndex={};for i,label in ipairs(tiers) do tierIndex[label]=i;E.selected[i]=true end
+        local ignores={"Guns","Ammo","Armor","Bags","Belts","Medicine","Grenades","Tools","Car Parts","Helicopter Keys","Other Gear"}
+        for _,label in ipairs(ignores) do E.ignored[label]=true end
+        local category={ ["Assault Rifle"]="Guns",["Submachine Gun"]="Guns",Shotgun="Guns",Pistol="Guns",Ammo="Ammo",Armor="Armor",Bag="Bags",Belt="Belts",Medicine="Medicine",Grenade="Grenades",Tool="Tools",["Car Part"]="Car Parts",["Helicopter Key"]="Helicopter Keys" }
+        local function selectedMap(value,map)
+            if type(value)~="table" then return nil end
+            local result={}
+            for key,v in pairs(value) do
+                local name=type(v)=="string" and v or (v==true and key or nil)
+                local mapped=name and map[name]
+                if mapped then result[mapped]=true end
+            end
+            return result
+        end
+        local ignoreIndex={};for _,name in ipairs(ignores) do ignoreIndex[name]=name end
+        local status=criminalInfo:Label({Text="Auto sell",Value="Disabled"})
+        local card=Criminal:Module({Title="Auto Sell at Exchanger",Side="Right",Flag="CriminalAutoSell",Default=false,
+            Description="Sells selected bag items while the money exchanger is open.",Callback=function(v)
+                E.enabled=v==true;E.pending=nil;E.blocked=false;E.status=E.enabled and "Open money exchanger" or "Disabled"
+            end})
+        card:Dropdown({Title="Sell rarities",Multi=true,Values=tiers,Default=tiers,Flag="CriminalSellRarities",Callback=function(v)
+            local chosen=selectedMap(v,tierIndex);if chosen then E.selected=chosen end
+        end})
+        card:Dropdown({Title="Ignore item types",Multi=true,Values=ignores,Default=ignores,Flag="CriminalSellIgnore",Callback=function(v)
+            local chosen=selectedMap(v,ignoreIndex);if chosen then E.ignored=chosen end
+        end})
+        local remote,loot,listener
+        task.spawn(function()
+            local ok,err=pcall(function()
+                local folder=game:GetService("ReplicatedStorage"):WaitForChild("RobRushCharacter",15)
+                assert(folder,"RobRushCharacter unavailable")
+                local event=folder:WaitForChild("Inventory",15);local source=folder:WaitForChild("Loot",15)
+                assert(event and source,"Inventory or Loot unavailable")
+                local data=require(source)
+                assert(type(data)=="table" and type(data.decode)=="function" and type(data.ITEMS)=="table","Loot data unavailable")
+                if not E.alive then return end
+                remote=event;loot=data
+                listener=event.OnClientEvent:Connect(function(kind,node)
+                    if kind=="fence" and typeof(node)=="Instance" then
+                        E.node=node;E.openAt=os.clock();E.pending=nil;E.blocked=false;E.status="Exchanger opened"
+                    elseif kind=="container" or kind=="trader" then
+                        E.node=nil;E.pending=nil;E.blocked=false
+                    end
+                end)
+            end)
+            if not ok and E.alive then E.status="Unavailable: "..tostring(err) end
+        end)
+        local elapsed=0
+        local heartbeat=RunService.Heartbeat:Connect(function(dt)
+            elapsed=elapsed+dt;if elapsed<.3 then return end;elapsed=0
+            if E.enabled and E.node and remote and loot then
+                local gui=me:FindFirstChildOfClass("PlayerGui")
+                gui=gui and gui:FindFirstChild("RRInventory")
+                local open=gui and gui.Enabled and gui:GetAttribute("FenceOpen")==true
+                if not E.node.Parent or (not open and os.clock()-E.openAt>1) then
+                    E.node=nil;E.pending=nil;E.blocked=false;E.status="Open money exchanger"
+                elseif open then
+                    local ch=me.Character;local root=ch and ch:FindFirstChild("HumanoidRootPart");local hum=ch and ch:FindFirstChildOfClass("Humanoid")
+                    local nearby=root and E.node:IsA("BasePart") and (root.Position-E.node.Position).Magnitude<=12+E.node.Size.Magnitude/2
+                    if not nearby or not hum or hum.Health<=0 or ch:GetAttribute("RRState")~=nil then
+                        E.node=nil;E.pending=nil;E.status="Exchanger out of range"
+                    elseif not E.blocked then
+                        local encoded=me:GetAttribute("RRInv")
+                        if E.pending then
+                            if encoded~=E.pending.encoded then E.pending=nil;E.status="Sale confirmed"
+                            elseif os.clock()-E.pending.time>4 then E.pending=nil;E.blocked=true;E.status="No sale confirmation; reopen exchanger" end
+                        end
+                        if not E.pending and not E.blocked and type(encoded)=="string" then
+                            local ok,cells=pcall(loot.decode,encoded)
+                            if not ok or type(cells)~="table" then E.blocked=true;E.status="Could not read bag"
+                            else
+                                local indexes={}
+                                local maxBatch=7*(tonumber(loot.COLUMNS) or 6)
+                                local count=tonumber(me:GetAttribute("RRSlots")) or tonumber(loot.SLOTS) or 30
+                                for slot=1,count do
+                                    local id=cells[slot];local item=id and loot.ITEMS[id]
+                                    if id~="cash_1" and type(item)=="table" then
+                                        local kind=category[item.type] or (item.group=="gear" and "Other Gear" or nil)
+                                        if E.selected[item.rarity] and not (kind and E.ignored[kind]) then
+                                            indexes[#indexes+1]=slot
+                                            if #indexes>=maxBatch then break end
+                                        end
+                                    end
+                                end
+                                if #indexes>0 then
+                                    E.pending={encoded=encoded,time=os.clock()};E.status="Selling "..#indexes.." item(s)"
+                                    local sent=pcall(function() remote:FireServer("sell",E.node,indexes) end)
+                                    if not sent then E.pending=nil;E.blocked=true;E.status="Sale request failed" end
+                                else E.status="No matching items" end
+                            end
+                        end
+                    end
+                end
+            end
+            update(status,E.enabled and E.status or "Disabled")
+        end)
+        local previousCleanup=playerCleanup
+        playerCleanup=function() E.alive=false;E.enabled=false;heartbeat:Disconnect();if listener then listener:Disconnect() end;E.node=nil;previousCleanup() end
     end
     local Weapons=PlayerTab:SubTab({Title="Weapons",Icon="target"})
     local weaponWatch=Weapons:Section({Title="Weapon Status",Side="Left",Icon="activity"})
