@@ -1,6 +1,6 @@
--- HollowMoonHub | Combat | v1.9.2
+-- HollowMoonHub | Combat | v1.9.3
 -- Camera-based player targeting.
-local VERSION = "1.9.2"
+local VERSION = "1.9.3"
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
@@ -63,6 +63,8 @@ S.silentChance=100
 S.silentPrediction=false
 S.silentLead=80
 silent:Toggle({Title="Silent target lock",Default=false,Flag="SilentTargetLock",Callback=function(v) S.silentLock=v==true end})
+S.silentIgnoreTeam=false
+silent:Toggle({Title="Ignore teammates",Default=false,Flag="SilentIgnoreTeam",Callback=function(v) S.silentIgnoreTeam=v==true end})
 silent:Slider({Title="Hit chance",Min=0,Max=100,Step=1,Default=100,Suffix="%",Flag="SilentHitChance",Callback=function(v) S.silentChance=clamp(v,S.silentChance,0,100) end})
 silent:Toggle({Title="Motion prediction",Default=false,Flag="SilentPrediction",Callback=function(v) S.silentPrediction=v==true end})
 silent:Slider({Title="Prediction lead",Min=0,Max=250,Step=5,Default=80,Suffix=" ms",Flag="SilentLead",Callback=function(v) S.silentLead=clamp(v,S.silentLead,0,250) end})
@@ -101,8 +103,9 @@ local function canTargetRole(ownRole,otherRole)
     if ownRole=="Criminal" then return otherRole=="Criminal" or otherRole=="Police" end
     return false
 end
-local function candidate(p,cam)
+local function candidate(p,cam,isSilent)
     if p==me or p.Parent~=Players then return end
+    if isSilent and S.silentIgnoreTeam and me.Team and not me.Neutral and not p.Neutral and p.Team==me.Team then return end
     if not canTargetRole(me:GetAttribute("RRRole"),p:GetAttribute("RRRole")) then return end
     local ch=p.Character
     local hum=ch and ch:FindFirstChildOfClass("Humanoid")
@@ -140,7 +143,7 @@ local function selectTarget(cam, isSilent)
     if isSilent then previous=silentTarget else previous=target end
     local lockEnabled=isSilent and S.silentLock or (not isSilent and S.lock)
     if lockEnabled and previous then
-        local part=candidate(previous,cam)
+        local part=candidate(previous,cam,isSilent)
         if part then
             if isSilent then silentTarget,silentPart=previous,part else target,targetPart=previous,part end
             return previous,part
@@ -148,7 +151,7 @@ local function selectTarget(cam, isSilent)
     end
     local best,bestPart,bestScore,bestPixels
     for _,p in ipairs(Players:GetPlayers()) do
-        local part,pixels,distance,health=candidate(p,cam)
+        local part,pixels,distance,health=candidate(p,cam,isSilent)
         if part then
             local score=S.priority=="Closest distance" and distance or S.priority=="Lowest health" and health or pixels
             if not bestScore or score<bestScore or (score==bestScore and pixels<bestPixels) or
